@@ -171,7 +171,7 @@ async function persist(silent=false){
   catch{saved=false;$('#save-status').textContent='保存失败 · 更改仅在内存中';if(!silent)toast('本地存储不可用，更改尚未保存');return false;}
 }
 function sparkline(asset){const b=(getBars(asset.id,'1d').length?getBars(asset.id,'1d'):getBars(asset.id,'1h')).slice(-28);if(b.length<2)return '';const v=b.map(x=>x.close),lo=Math.min(...v),hi=Math.max(...v);return `<svg class="tile-sparkline" viewBox="0 0 48 22" aria-hidden="true"><path d="${v.map((p,i)=>`${i?'L':'M'}${(i*48/(v.length-1)).toFixed(1)} ${(20-(p-lo)/(hi-lo||1)*18).toFixed(1)}`).join(' ')}" fill="none" stroke="${asset.change>=0?'var(--up)':'var(--red)'}" stroke-width="1.3"/></svg>`;}
-function renderRibbon(){ $('#market-ribbon').innerHTML=['spx','hsi','sh','gold','btc','oil'].map(id=>{const a=assetById(id);return `<button class="market-tile" data-select-asset="${id}" title="切换当前图表为 ${escapeHTML(a.name)}"><div class="tile-top"><span>${escapeHTML(a.name)}</span><span class="tile-code">${escapeHTML(a.symbol)}</span></div><div class="tile-value">${formatPrice(a,a.price)}<span class="tile-change ${tone(a.change)}">${sign(a.change)}</span></div>${sparkline(a)}</button>`;}).join(''); }
+function renderRibbon(){ $('#market-ribbon').innerHTML=['spx','hsi','sh','gold','btc','oil'].map(id=>{const a=assetById(id);return `<button class="market-tile" data-select-asset="${id}" title="切换当前图表为 ${escapeHTML(a.name)}"><div class="tile-top"><span>${escapeHTML(a.name)}</span><span class="tile-code">${escapeHTML(a.symbol)}</span></div><div class="tile-value">${formatPrice(a,a.price)}<span class="tile-change ${tone(dayChangePercent(a)??a.change)}">${sign(dayChangePercent(a)??a.change)}</span></div>${sparkline(a)}</button>`;}).join(''); }
 let lastAppliedWatchlistRev=-1, watchlistSyncTimer=null;
 function buildWatchlistPayload(){return {updatedAt:Date.now(),customWatchGroups:[...customWatchGroups],watchAssetGroup:{...watchAssetGroup},watchOrder:{...watchOrder},watchGroupOrder:[...watchGroupOrder],hiddenWatchIds:[...hiddenWatchIds],hiddenWatchGroups:[...hiddenWatchGroups],savedAssets:getSavedAssets()};}
 function scheduleSyncWatchlist(){if(applyingShared||!personalSync)return;clearTimeout(watchlistSyncTimer);watchlistSyncTimer=setTimeout(()=>{if(applyingShared||!personalSync)return;void personalSync.set({id:'watchlist:state',kind:'watchlist',scope:'watchlist',deleted:false,value:buildWatchlistPayload()}).then(()=>personalSync.sync()).catch(()=>{});},400);}
@@ -622,7 +622,7 @@ function renderWatchDetail(){
   const dayBars=daySnap?.bars||[],bars=dayBars;
   const lastBar=bars.at(-1),prevBar=bars.length>=2?bars.at(-2):null;
   const price=snap?.quote?.price??daySnap?.quote?.price??a.price;
-  const changePct=snap?.quote?.changePercent??daySnap?.quote?.changePercent??a.change;
+  const changePct=dayChangePercent(a)??snap?.quote?.changePercent??daySnap?.quote?.changePercent??a.change;
   const absChange=Number.isFinite(snap?.quote?.change)?snap.quote.change:Number.isFinite(daySnap?.quote?.change)?daySnap.quote.change:Number.isFinite(a.quoteChange)?a.quoteChange:(lastBar&&prevBar&&Number.isFinite(lastBar.close)&&Number.isFinite(prevBar.close)?lastBar.close-prevBar.close:null);
   const currency=a.currency||(/USDT$/i.test(a.symbol)?'USDT':'');
   const statusText=snap?.error?'刷新失败 · 缓存':(snap?.delay?.label||daySnap?.delay?.label||a.quoteDelay||'等待真实行情');
@@ -647,6 +647,17 @@ function renderWatchDetail(){
 }
 function formatChartCompactVol(v){if(!Number.isFinite(v)||v<0)return '—';const abs=Math.abs(v);if(abs>=1e9)return `${(v/1e9).toFixed(2)}B`;if(abs>=1e6)return `${(v/1e6).toFixed(2)}M`;if(abs>=1e3)return `${(v/1e3).toFixed(2)}K`;return new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(v);}
 function findBarIndexAtTime(bars,timeSec){let lo=0,hi=bars.length-1,ans=0;while(lo<=hi){const mid=(lo+hi)>>1;if(bars[mid].time<=timeSec){ans=mid;lo=mid+1;}else hi=mid-1;}return ans;}
+// 统一涨跌基准：与图表 OHLCV 行一致，用「前一交易日收盘」算日涨跌。
+// 加密货币的 24 小时滚动统计会和日涨跌差很多（自选栏 vs 图表对不上就是这里）。
+function dayChangePercent(a){
+  try{
+    const snap=getSnapshot(a.id,'1d','auto')||getSnapshot(a.id,'1d');
+    const bars=snap?.bars||[],prev=bars.length>=2?bars.at(-2):null;
+    const price=Number.isFinite(a.price)?a.price:bars.at(-1)?.close;
+    if(prev&&Number.isFinite(prev.close)&&prev.close>0&&Number.isFinite(price))return ((price-prev.close)/prev.close)*100;
+  }catch{}
+  return null;
+}
 function updateChartOHLCV(index,hoverTimeSec=null){
   const card=$(`[data-chart-index="${index}"]`);if(!card)return;
   const el=$(`[data-chart-ohlcv="${index}"]`,card);if(!el)return;
@@ -667,7 +678,7 @@ function updateChartOHLCV(index,hoverTimeSec=null){
   el.innerHTML=`<span>开=<i>${escapeHTML(formatPrice(a,bar.open))}</i></span><span>高=<i>${escapeHTML(formatPrice(a,bar.high))}</i></span><span>低=<i>${escapeHTML(formatPrice(a,bar.low))}</i></span><span>收=<i>${escapeHTML(formatPrice(a,bar.close))}</i></span><span><i>${escapeHTML(deltaStr)} (${escapeHTML(pctStr)})</i></span>${volHtml}`;
   card.classList.add('has-ohlcv');
 }
-function renderWatchlist(){if(draggingWatchId){watchRenderDeferred=true;return;}renderWatchTabs();bindWatchlistDnD();const all=ASSETS.filter(a=>!a.unavailable&&!hiddenWatchIds.has(a.id));const shown=orderedWatchItems(watchGroup);const count=$('#watch-count');if(count)count.textContent=`${shown.length}/${all.length}`;const box=$('#watchlist-rows');if(!shown.length){box.innerHTML=watchGroup==='自选'?'<div class="no-results">暂无自选品种，点击右上角 ＋ 搜索添加，或点击各行 ⇄ 移入</div>':'<div class="no-results">当前分组暂无品种，可将其他品种拖至此标签或右键移入</div>';renderWatchDetail();scheduleSyncLiveStream();return;}box.innerHTML=shown.map(a=>{const pTxt=Number.isFinite(a.price)?formatPrice(a,a.price):'';return `<div class="watch-row ${a.id===activeConfig().assetId?'active':''}" role="button" tabindex="0" data-watch-id="${escapeHTML(a.id)}" data-select-asset="${escapeHTML(a.id)}" title="长按拖动排序或拖到上方分组标签 · 右键打开菜单 · 点击查看 ${escapeHTML(a.name)}"><span class="watch-asset">${assetIcon(a)}<span><strong><span class="watch-sym-text">${escapeHTML(shortSymbol(a.symbol))}</span>${(()=>{const d=watchDotInfo(a);return `<i class="${d.cls}"${d.hidden?' hidden':''} title="${escapeHTML(d.title)}"></i>`;})()}</strong><small class="watch-sub-name">${escapeHTML(a.name)}</small></span></span><span class="watch-price" data-price-text="${escapeHTML(pTxt)}">${pTxt?renderWatchPriceHTML(a):''}</span><span class="watch-change ${Number.isFinite(a.change)?tone(a.change):''}">${tvWatchChange(a.change)}</span><button type="button" class="watch-del-btn" data-watch-del="${escapeHTML(a.id)}" title="从自选移除 ${escapeHTML(shortSymbol(a.symbol))}" aria-label="移除">${icon('trash')}</button></div>`;}).join('');renderWatchDetail();scheduleSyncLiveStream();}
+function renderWatchlist(){if(draggingWatchId){watchRenderDeferred=true;return;}renderWatchTabs();bindWatchlistDnD();const all=ASSETS.filter(a=>!a.unavailable&&!hiddenWatchIds.has(a.id));const shown=orderedWatchItems(watchGroup);const count=$('#watch-count');if(count)count.textContent=`${shown.length}/${all.length}`;const box=$('#watchlist-rows');if(!shown.length){box.innerHTML=watchGroup==='自选'?'<div class="no-results">暂无自选品种，点击右上角 ＋ 搜索添加，或点击各行 ⇄ 移入</div>':'<div class="no-results">当前分组暂无品种，可将其他品种拖至此标签或右键移入</div>';renderWatchDetail();scheduleSyncLiveStream();return;}box.innerHTML=shown.map(a=>{const pTxt=Number.isFinite(a.price)?formatPrice(a,a.price):'';return `<div class="watch-row ${a.id===activeConfig().assetId?'active':''}" role="button" tabindex="0" data-watch-id="${escapeHTML(a.id)}" data-select-asset="${escapeHTML(a.id)}" title="长按拖动排序或拖到上方分组标签 · 右键打开菜单 · 点击查看 ${escapeHTML(a.name)}"><span class="watch-asset">${assetIcon(a)}<span><strong><span class="watch-sym-text">${escapeHTML(shortSymbol(a.symbol))}</span>${(()=>{const d=watchDotInfo(a);return `<i class="${d.cls}"${d.hidden?' hidden':''} title="${escapeHTML(d.title)}"></i>`;})()}</strong><small class="watch-sub-name">${escapeHTML(a.name)}</small></span></span><span class="watch-price" data-price-text="${escapeHTML(pTxt)}">${pTxt?renderWatchPriceHTML(a):''}</span><span class="watch-change ${Number.isFinite(dayChangePercent(a)??a.change)?tone(dayChangePercent(a)??a.change):''}">${tvWatchChange(dayChangePercent(a)??a.change)}</span><button type="button" class="watch-del-btn" data-watch-del="${escapeHTML(a.id)}" title="从自选移除 ${escapeHTML(shortSymbol(a.symbol))}" aria-label="移除">${icon('trash')}</button></div>`;}).join('');renderWatchDetail();scheduleSyncLiveStream();}
 function renderSourceChoices(c){
   const sources=[...MARKET_SOURCES],id=c.source||'auto';
   if(!sources.some(s=>s.id===id))sources.push({id,name:`${id}（不可用）`});
@@ -797,7 +808,7 @@ function updateCardFeed(index,c){
   const card=$(`[data-chart-index="${index}"]`);if(!card)return;
   const r=getSnapshot(c.assetId,c.timeframe,c.source||'auto'),a=assetById(c.assetId),quote=r?.quote;
   $('.chart-quote strong',card).textContent=formatPrice(a,quote?.price);
-  const change=$('.chart-quote>span',card);change.textContent=sign(quote?.changePercent);change.className=tone(quote?.changePercent);
+  const pctHeader=dayChangePercent(a)??quote?.changePercent;const change=$('.chart-quote>span',card);change.textContent=sign(pctHeader);change.className=tone(pctHeader);
   $('.source-label',card).textContent=r?.source?.name||'等待行情';
   const detail=$('.card-data-detail',card);detail.textContent=r?.source?`${r.source.symbol} · ${r.error?'刷新失败 · 历史缓存':r.delay?.label||'延迟未知'} · ${formatTime(r.asOf)}`:(r?.error||'正在请求真实行情');detail.title=[r?.source?.name,...(r?.warnings||[]),r?.error].filter(Boolean).join('；');
   renderChartExtBadge(card,index,a,quote?.extended??a?.extendedQuote??null);
@@ -855,7 +866,7 @@ function updateWatchlistQuotesInPlace(dirs){
           pEl.dataset.priceText=nextText;
         }
       }
-      if(cEl&&Number.isFinite(a.change)){cEl.textContent=(typeof tvWatchChange==='function'?tvWatchChange(a.change):sign(a.change));cEl.className=`watch-change ${tone(a.change)}`;}
+      const pctRow=dayChangePercent(a)??a.change;if(cEl&&Number.isFinite(pctRow)){cEl.textContent=(typeof tvWatchChange==='function'?tvWatchChange(pctRow):sign(pctRow));cEl.className=`watch-change ${tone(pctRow)}`;}
       const dEl=$('.watch-session-dot',row);if(dEl){const d=watchDotInfo(a);if(dEl.className!==d.cls)dEl.className=d.cls;if(dEl.hidden!==d.hidden)dEl.hidden=d.hidden;if(dEl.title!==d.title)dEl.title=d.title;}
     }
   }
